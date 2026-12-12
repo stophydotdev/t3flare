@@ -70,6 +70,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event.repository.fork == false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment:
