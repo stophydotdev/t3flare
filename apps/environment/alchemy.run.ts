@@ -321,10 +321,11 @@ export default Alchemy.Stack(
       } as never);
     }
     // stophlare: the Deployment's one CLIProxyAPI, made when the deploy has a
-    // STOPHLARE_TOKEN (apps/agents/src/stophlare/cliproxy.ts). Its logins live in an R2 bucket of its own; its key is made
-    // once and kept in alchemy's state. No URL: the Environment and agents Workers reach it through `CLIPROXY` only.
+    // STOPHLARE_TOKEN (apps/agents/src/stophlare/cliproxy.ts). Its logins live in an R2 bucket of its own; its key is
+    // CLIPROXY_KEY, which the Model endpoints at it carry. No URL: the Environment and agents Workers reach it through
+    // `CLIPROXY` only.
     const stophlareToken = yield* Config.String("STOPHLARE_TOKEN").pipe(Config.withDefault(""));
-    const cliproxyKey = stophlareToken === "" ? undefined : yield* Alchemy.Random("CliproxyKey", { bytes: 32 });
+    const cliproxyKey = stophlareToken === "" ? undefined : Config.Redacted("CLIPROXY_KEY");
     let cliproxyScript: unknown;
     if (cliproxyKey !== undefined) {
       const logins = yield* Cloudflare.R2.Bucket("CliproxyLogins", { name: `${cliproxyName}-logins` } as never);
@@ -343,7 +344,7 @@ export default Alchemy.Stack(
             containers: [cliproxyContainer],
           } as never),
           LOGINS: logins,
-          CLIPROXY_KEY: cliproxyKey.text,
+          CLIPROXY_KEY: cliproxyKey,
         },
         observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
       } as never);
@@ -413,7 +414,7 @@ export default Alchemy.Stack(
         ...cliproxyBinding,
         ...(cliproxyKey === undefined
           ? {}
-          : { CLIPROXY_KEY: cliproxyKey.text, STOPHLARE_TOKEN: Config.Redacted("STOPHLARE_TOKEN") }),
+          : { CLIPROXY_KEY: cliproxyKey, STOPHLARE_TOKEN: Config.Redacted("STOPHLARE_TOKEN") }),
         T3FLARE_ACCESS_TEAM_DOMAIN: teamDomain,
         ...(access === undefined
           ? { T3FLARE_ACCESS: "bearer" }

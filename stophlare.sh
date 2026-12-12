@@ -2,7 +2,8 @@
 # stophlare's commands for its Owner: deploy, CLIProxyAPI's logins, and pairing.
 # $STOPHLARE_CONFIG (default ~/.config/stophlare-new, 0700) holds the Deployment, outside the source:
 #   deploy.env       CLOUDFLARE_ACCOUNT_ID, T3FLARE_WORKERS_DEV_SUBDOMAIN, T3FLARE_T3_TRACK, T3FLARE_OWNER_EMAIL
-#   secrets.env      STOPHLARE_TOKEN (the admin and /_stophlare/ bearer) and T3_BOOTSTRAP_TOKEN, made by the first deploy
+#   secrets.env      STOPHLARE_TOKEN (the admin and /_stophlare/ bearer), T3_BOOTSTRAP_TOKEN and CLIPROXY_KEY (the
+#                    Model endpoints' key at CLIProxyAPI), made by the first deploy
 #   github-app.json  the GitHub App agents use: { id, pem }
 #   url              the Environment's URL, written by deploy
 set -Eeuo pipefail
@@ -37,6 +38,7 @@ field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const
 
 deploy() {
   [ -f "$secrets" ] || (umask 077 && printf 'STOPHLARE_TOKEN=%s\nT3_BOOTSTRAP_TOKEN=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > "$secrets")
+  grep -q '^CLIPROXY_KEY=' "$secrets" || echo "CLIPROXY_KEY=$(openssl rand -hex 32)" >> "$secrets"
   set -a
   . "$dir/deploy.env"
   . "$secrets"
