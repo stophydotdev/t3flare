@@ -9,6 +9,7 @@ export const stageNames = (stage: string) => ({
   mcp: `t3flare-mcp-${stage}`,
   mcpFixture: `t3flare-mcpfixture-${stage}`,
   probe: `t3flare-probe-${stage}`,
+  cliproxy: `t3flare-cliproxy-${stage}`,
   standin: `t3flare-${stage}-standin`,
   authRule: `t3flare-auth-${stage}`,
 });
@@ -31,6 +32,7 @@ const NAME_MAX: Record<Exclude<keyof ReturnType<typeof stageNames>, "authRule">,
   mcp: DNS_LABEL_MAX,
   mcpFixture: DNS_LABEL_MAX,
   probe: DNS_LABEL_MAX,
+  cliproxy: DNS_LABEL_MAX,
   standin: DNS_LABEL_MAX,
 };
 

@@ -1,0 +1,75 @@
+name: Deploy stophlare
+
+# stophlare's Deployment: the `stophlare` stage (t3flare-environment-stophlare on workers.dev) with its CLIProxyAPI
+# (apps/agents/src/stophlare). Every push to main deploys it, so the image builds, the push to Cloudflare's registry and
+# the alchemy deploy all run here, never on a laptop. A manual run deploys the ref it is started on.
+#
+# Needs, on the repository:
+#   vars.STOPHLARE_DEPLOY = 1     turns this on (and deploy-prod.yml off)
+#   vars.CLOUDFLARE_ACCOUNT_ID, vars.T3FLARE_ACCESS_TEAM_DOMAIN, vars.T3FLARE_WORKERS_DEV_SUBDOMAIN, vars.T3FLARE_T3_TRACK
+#   secrets.CLOUDFLARE_API_TOKEN, secrets.T3FLARE_OWNER_EMAIL
+#   secrets.T3_BOOTSTRAP_TOKEN, secrets.T3FLARE_ADMIN_TOKEN   the stage's own tokens (stage.ts makes none in CI)
+#   secrets.STOPHLARE_TOKEN   the bearer of /_stophlare/ (stophlare.sh); it also turns the CLIProxyAPI on
+#   secrets.T3FLARE_GITHUB_APP_ID, secrets.T3FLARE_GITHUB_APP_PRIVATE_KEY
+# The secrets reach only the Deploy step, never the install, where dependency code runs.
+
+on:
+  push:
+    # stophlare/deploy-*: a branch that deploys before its merge, for proving a change on the live stage.
+    branches: [main, "stophlare/deploy-*"]
+    paths-ignore:
+      - "docs/**"
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stophlare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: vars.STOPHLARE_DEPLOY == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      STAGE: stophlare
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      T3FLARE_ACCESS_TEAM_DOMAIN: ${{ vars.T3FLARE_ACCESS_TEAM_DOMAIN }}
+      T3FLARE_WORKERS_DEV_SUBDOMAIN: ${{ vars.T3FLARE_WORKERS_DEV_SUBDOMAIN }}
+      T3FLARE_T3_TRACK: ${{ vars.T3FLARE_T3_TRACK }}
+      NPM_CONFIG_WORKSPACE_DIR: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/checkout-t3code
+        with:
+          mode: tags
+
+      - uses: ./.github/actions/setup
+        with:
+          cache: "false"
+
+      - name: Deploy
+        working-directory: apps/environment
+        run: node scripts/stage.ts deploy "$STAGE" --web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          T3FLARE_OWNER_EMAIL: ${{ secrets.T3FLARE_OWNER_EMAIL }}
+          T3FLARE_GITHUB_APP_ID: ${{ secrets.T3FLARE_GITHUB_APP_ID }}
+          T3FLARE_GITHUB_APP_PRIVATE_KEY: ${{ secrets.T3FLARE_GITHUB_APP_PRIVATE_KEY }}
+          T3_BOOTSTRAP_TOKEN: ${{ secrets.T3_BOOTSTRAP_TOKEN }}
+          T3FLARE_ADMIN_TOKEN: ${{ secrets.T3FLARE_ADMIN_TOKEN }}
+          STOPHLARE_TOKEN: ${{ secrets.STOPHLARE_TOKEN }}
+
+      - name: The CLIProxyAPI answers
+        run: |
+          url="https://t3flare-environment-$STAGE.$T3FLARE_WORKERS_DEV_SUBDOMAIN.workers.dev"
+          curl -fsS -H "authorization: Bearer $STOPHLARE_TOKEN" "$url/_stophlare/cliproxy/status" | jq '{running, logins: (.logins | length)}'
+        env:
+          STOPHLARE_TOKEN: ${{ secrets.STOPHLARE_TOKEN }}

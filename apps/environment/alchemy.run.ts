@@ -129,6 +129,7 @@ export default Alchemy.Stack(
       mcp: mcpName,
       mcpFixture: fixtureName,
       probe: probeName,
+      cliproxy: cliproxyName,
     } = names;
     // Test stages: the tools step's fixture MCP server, when the stage has its bearer (scripts/stage.ts).
     const fixtureBearer =
@@ -308,6 +309,46 @@ export default Alchemy.Stack(
         },
       } as never);
     }
+    // stophlare: the Deployment's one CLIProxyAPI, made when the deploy has a
+    // STOPHLARE_TOKEN (apps/agents/src/stophlare/cliproxy.ts). Its logins live in an R2 bucket of its own; its key is made
+    // once and kept in alchemy's state. No URL: the Environment and agents Workers reach it through `CLIPROXY` only.
+    const stophlareToken = yield* Config.String("STOPHLARE_TOKEN").pipe(Config.withDefault(""));
+    const cliproxyKey = stophlareToken === "" ? undefined : yield* Alchemy.Random("CliproxyKey", { bytes: 32 });
+    let cliproxyScript: unknown;
+    if (cliproxyKey !== undefined) {
+      const logins = yield* Cloudflare.R2.Bucket("CliproxyLogins", { name: `${cliproxyName}-logins` } as never);
+      const cliproxyContainer = Cloudflare.Container("CliproxyContainer", {
+        schedulingPolicy: "durable_object",
+        context: path.join(here, "stophlare/cliproxy-image"),
+      } as never);
+      const cliproxy = yield* Cloudflare.Worker("Cliproxy", {
+        name: cliproxyName,
+        main: path.join(here, "../agents/src/stophlare/cliproxy.ts"),
+        compatibility: COMPATIBILITY,
+        workersDev: { enabled: false, previewsEnabled: false },
+        env: {
+          CLIPROXY: Cloudflare.DurableObject("CliProxy", {
+            className: "CliProxy",
+            containers: [cliproxyContainer],
+          } as never),
+          LOGINS: logins,
+          CLIPROXY_KEY: cliproxyKey.text,
+        },
+        observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
+      } as never);
+      // Its Worker name as an output, so the Workers that bind it deploy after it.
+      cliproxyScript = cliproxy.workerName;
+    }
+    const cliproxyBinding =
+      cliproxyKey === undefined
+        ? {}
+        : {
+            CLIPROXY: Cloudflare.DurableObject("CliProxy", {
+              className: "CliProxy",
+              scriptName: cliproxyScript,
+            } as never),
+          };
+
     const agents = yield* Cloudflare.Worker("Agents", {
       name: agentsName,
       main: path.join(here, "../agents/dist/worker/worker.js"),
@@ -321,6 +362,7 @@ export default Alchemy.Stack(
           containers: [workspaceContainer],
         } as never),
         CONTAINER_BUDGET: Cloudflare.DurableObject("ContainerBudget", { className: "ContainerBudget" }),
+        ...cliproxyBinding,
         ...(bootstrapPass
           ? {}
           : {
@@ -357,6 +399,10 @@ export default Alchemy.Stack(
         T3_BOOTSTRAP_TOKEN: Config.Redacted("T3_BOOTSTRAP_TOKEN"),
         T3FLARE_ADMIN_TOKEN: Config.Redacted("T3FLARE_ADMIN_TOKEN"),
         T3FLARE_CREDENTIALS_KEY: credentialsKey.text,
+        ...cliproxyBinding,
+        ...(cliproxyKey === undefined
+          ? {}
+          : { CLIPROXY_KEY: cliproxyKey.text, STOPHLARE_TOKEN: Config.Redacted("STOPHLARE_TOKEN") }),
         T3FLARE_ACCESS_TEAM_DOMAIN: teamDomain,
         T3FLARE_ACCESS_AUD: admin.aud,
         // Unset without the endpoint: the Worker then answers `/_t3flare/mcp` 404 `not_configured`.
@@ -399,7 +445,17 @@ export default Alchemy.Stack(
         directory: path.join(here, "dist/web"),
         notFoundHandling: "single-page-application",
         // t3's server paths (DEV_PROXIED_PATH_PREFIXES) reach the Worker before the assets.
-        runWorkerFirst: ["/api/*", "/ws", "/oauth/*", "/.well-known/*", "/mcp", "/mcp/*", "/_t3flare", "/_t3flare/*"],
+        runWorkerFirst: [
+          "/api/*",
+          "/ws",
+          "/oauth/*",
+          "/.well-known/*",
+          "/mcp",
+          "/mcp/*",
+          "/_t3flare",
+          "/_t3flare/*",
+          "/_stophlare/*",
+        ],
       },
       observability: { enabled: true, logs: { enabled: true, invocationLogs: true } },
     });

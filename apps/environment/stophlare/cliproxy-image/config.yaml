@@ -1,0 +1,16 @@
+config-version: 8
+server:
+  host: "0.0.0.0"
+  port: 8317
+management:
+  allow-remote: false
+  disable-auto-update-panel: true
+access:
+  api-keys: []
+oauth:
+  auth-dir: "/root/.cli-proxy-api"
+routing:
+  session-affinity: true
+  session-affinity-ttl: "1h"
+  session-affinity-rebind-on: "quota"
+  strategy: "round-robin"
