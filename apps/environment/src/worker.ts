@@ -37,6 +37,8 @@ export interface Env extends EnvironmentEnv, Omit<StophlareEnv, "ENVIRONMENT"> {
   readonly T3FLARE_ACCESS_SETTINGS_AUD?: string;
   /** Set only by wrangler.local.jsonc: there is no Access in front of localhost. */
   readonly T3FLARE_LOCAL_MODE?: string;
+  /** stophlare: `bearer` when the stage has no Access (alchemy.run.ts): the admin token alone admits, on any host. */
+  readonly T3FLARE_ACCESS?: string;
 }
 
 /** The hosts local workerd serves on, with an optional port and nothing else. */
@@ -46,6 +48,10 @@ const LOOPBACK_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
 const SERVER_PREFIXES = ["/api", "/oauth", "/.well-known", "/ws", "/mcp", "/_t3flare"];
 const isServerPath = (pathname: string) =>
   SERVER_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+
+/** Admin token alone: local workerd on loopback (no Access in front), or a stage deployed with no Access (stophlare). */
+const bearerOnly = (env: Env, url: URL) =>
+  env.T3FLARE_ACCESS === "bearer" || (env.T3FLARE_LOCAL_MODE === "true" && LOOPBACK_HOST.test(url.host));
 
 /** One Environment DO per deploy (ADR-0002). */
 const ENVIRONMENT_NAME = "environment";
@@ -98,7 +104,7 @@ export default {
     if (isSettingsMcpPath(url.pathname)) {
       const config = { ...guardConfig(env), audience: env.T3FLARE_ACCESS_SETTINGS_AUD };
       // Local mode (local workerd only): the admin token alone, on loopback, as the service-token caller (plan D17).
-      const local = env.T3FLARE_LOCAL_MODE === "true" && LOOPBACK_HOST.test(url.host);
+      const local = bearerOnly(env, url);
       const verdict = local
         ? Access.verifyAdminToken(request, config)
         : await Access.verifySettingsRequest(request, config, keysFor(config.teamDomain ?? ""));
@@ -126,7 +132,9 @@ export default {
     const moved = movedSettingsPagePath(url.pathname);
     if (isSettingsPagePath(url.pathname) || moved !== undefined) {
       const config = guardConfig(env);
-      const verdict = await Access.verifyHarnessRequest(request, config, keysFor(config.teamDomain ?? ""));
+      const verdict = bearerOnly(env, url)
+        ? Access.verifyAdminToken(request, config)
+        : await Access.verifyHarnessRequest(request, config, keysFor(config.teamDomain ?? ""));
       if (!verdict.admitted) {
         console.log(JSON.stringify({ t3flare: "harness-refused", reason: verdict.reason, path: url.pathname }));
         return new Response("Not found\n", { status: 404 });
@@ -137,7 +145,7 @@ export default {
           headers: { location: `${moved}${url.search}`, "cache-control": "no-store" },
         });
       const caller: AccessCaller =
-        verdict.caller.kind === "owner"
+        !bearerOnly(env, url) && verdict.caller.kind === "owner"
           ? { kind: "owner", subject: verdict.caller.subject ?? "" }
           : { kind: "service-token" };
       return env.ENVIRONMENT.getByName(ENVIRONMENT_NAME).harness(request, caller);
@@ -146,7 +154,7 @@ export default {
     if (url.pathname === "/_t3flare" || url.pathname.startsWith("/_t3flare/")) {
       const config = guardConfig(env);
       // Local mode (local workerd only): no Access assertion, but still the admin token, and only on loopback.
-      const local = env.T3FLARE_LOCAL_MODE === "true" && LOOPBACK_HOST.test(url.host);
+      const local = bearerOnly(env, url);
       const verdict = local
         ? Access.verifyAdminToken(request, config)
         : await Access.verifyAdminRequest(request, config, keysFor(config.teamDomain ?? ""));

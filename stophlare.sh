@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
-# stophlare's commands for its Owner: CLIProxyAPI's logins, and pairing. Light: curl and tar, no build.
-# Reads $STOPHLARE_CONFIG (default ~/.config/stophlare-next): `url` (the Environment's URL) and `secrets.env`
-# (STOPHLARE_TOKEN=…, the same value as the repository secret).
+# stophlare's commands for its Owner: deploy, CLIProxyAPI's logins, and pairing.
+# $STOPHLARE_CONFIG (default ~/.config/stophlare-new, 0700) holds the Deployment, outside the source:
+#   deploy.env       CLOUDFLARE_ACCOUNT_ID, T3FLARE_WORKERS_DEV_SUBDOMAIN, T3FLARE_T3_TRACK, T3FLARE_OWNER_EMAIL
+#   secrets.env      STOPHLARE_TOKEN (the admin and /_stophlare/ bearer) and T3_BOOTSTRAP_TOKEN, made by the first deploy
+#   github-app.json  the GitHub App agents use: { id, pem }
+#   url              the Environment's URL, written by deploy
 set -Eeuo pipefail
 trap 'echo "stophlare.sh: line $LINENO failed: $BASH_COMMAND" >&2' ERR
 
-dir=${STOPHLARE_CONFIG:-$HOME/.config/stophlare-next}
+dir=${STOPHLARE_CONFIG:-$HOME/.config/stophlare-new}
 secrets=$dir/secrets.env
 url_file=$dir/url
+stage=stophlare
+repo=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
   cat <<EOF
 usage: ./stophlare.sh <command>
 
+  deploy          deploy stage $stage with the wrangler login (images build only when they changed)
   login claude    sign the cloud CLIProxyAPI in to a Claude subscription
   login codex     sign the cloud CLIProxyAPI in to a ChatGPT (Codex) subscription
   import [dir]    copy logins from a local CLIProxyAPI (default ~/.cli-proxy-api)
@@ -28,6 +34,22 @@ base() { cat "$url_file"; }
 api() { curl -sS --fail-with-body -H "authorization: Bearer $(token)" "$@"; }
 in_proxy() { api -X POST --data "$1" "$(base)/_stophlare/cliproxy/run"; }
 field() { node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s)[process.argv[1]];process.stdout.write(typeof v==="string"?v:JSON.stringify(v))})' "$1"; }
+
+deploy() {
+  [ -f "$secrets" ] || (umask 077 && printf 'STOPHLARE_TOKEN=%s\nT3_BOOTSTRAP_TOKEN=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > "$secrets")
+  set -a
+  . "$dir/deploy.env"
+  . "$secrets"
+  set +a
+  # No Access on this stage: the admin routes and the Settings API take STOPHLARE_TOKEN alone (src/worker.ts).
+  export T3FLARE_ACCESS=bearer T3FLARE_ACCESS_TEAM_DOMAIN=unused.cloudflareaccess.com T3FLARE_ADMIN_TOKEN=$STOPHLARE_TOKEN
+  T3FLARE_GITHUB_APP_ID=$(node -p 'require(process.argv[1]).id' "$dir/github-app.json")
+  T3FLARE_GITHUB_APP_PRIVATE_KEY=$(node -p 'require(process.argv[1]).pem' "$dir/github-app.json")
+  CLOUDFLARE_API_TOKEN=$(bunx wrangler auth token --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).token')
+  export T3FLARE_GITHUB_APP_ID T3FLARE_GITHUB_APP_PRIVATE_KEY CLOUDFLARE_API_TOKEN
+  (cd "$repo/apps/environment" && node scripts/stage.ts deploy "$stage" "$@")
+  echo "https://t3flare-environment-$stage.$T3FLARE_WORKERS_DEV_SUBDOMAIN.workers.dev" > "$url_file"
+}
 
 login() {
   case ${1:-} in
@@ -66,6 +88,7 @@ pair() { api -X POST "$(base)/_stophlare/pair" | field pairUrl; echo; }
 laptop_key() { api "$(base)/_stophlare/laptop-key" | field key; echo; }
 
 case ${1:-} in
+  deploy) shift; deploy "$@" ;;
   login) login "${2:-}" ;;
   import) import_logins "${2:-}" ;;
   status) status ;;

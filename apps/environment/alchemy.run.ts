@@ -176,34 +176,44 @@ export default Alchemy.Stack(
     // The Owner-client endpoint (layout (B), ADR-0036) on this stage: every stage but `bump` (the t3 bump's CI token); one switch, `OWNER_ENDPOINT_EXCLUDED_STAGES` in src/settings/endpointLayout.ts.
     const ownerEndpoint = ownerEndpointOn(stage);
 
-    const serviceToken = yield* Cloudflare.Access.ServiceToken("AdminServiceToken", {
-      name: `${name}-admin`,
-      duration: "8760h",
-      // Prod's secret was rotated on 2026-11-15, after it was printed in an agent's session; the old one stopped working
-      // within the hour. Bump the version to rotate again.
-      ...(stage === "prod" ? { clientSecretVersion: 2, previousClientSecretExpiresAt: "2026-11-15T13:00:00Z" } : {}),
-    });
-    const admin = yield* Cloudflare.Access.Application("AdminAccess", {
-      name: `${name} admin`,
-      type: "self_hosted",
-      // `domain` too: Cloudflare keeps the application's primary domain unless it is given, and refuses one that is not
-      // among the destinations (prod's was its workers.dev host).
-      domain: `${host}/_t3flare`,
-      destinations: [{ type: "public", uri: `${host}/_t3flare` }],
-      sessionDuration: "24h",
-      appLauncherVisible: false,
-      // Its cookie is scoped to `/_t3flare`, so it never meets the Owner-client endpoint's (below; ADR-0035, plan D13).
-      // Not on a stage without the endpoint (`bump`): its admin application stays as it was.
-      ...(ownerEndpoint ? { pathCookieAttribute: true } : {}),
-      policies: [
-        { name: "owner", decision: "allow", include: [{ email: ownerEmail }] },
-        {
-          name: "stage service token",
-          decision: "non_identity",
-          include: [{ serviceToken: serviceToken.serviceTokenId }],
-        },
-      ],
-    } as never);
+    // stophlare: `T3FLARE_ACCESS=bearer` deploys with no Access at all (a Cloudflare login without Access scope). The admin
+    // routes and the Settings API then take the admin token alone, as local mode does (src/worker.ts).
+    const bearerOnly = (yield* Config.String("T3FLARE_ACCESS").pipe(Config.withDefault(""))) === "bearer";
+    const access = bearerOnly
+      ? undefined
+      : yield* Effect.gen(function* () {
+          const serviceToken = yield* Cloudflare.Access.ServiceToken("AdminServiceToken", {
+            name: `${name}-admin`,
+            duration: "8760h",
+            // Prod's secret was rotated on 2026-11-15, after it was printed in an agent's session; the old one stopped working
+            // within the hour. Bump the version to rotate again.
+            ...(stage === "prod"
+              ? { clientSecretVersion: 2, previousClientSecretExpiresAt: "2026-11-15T13:00:00Z" }
+              : {}),
+          });
+          const admin = yield* Cloudflare.Access.Application("AdminAccess", {
+            name: `${name} admin`,
+            type: "self_hosted",
+            // `domain` too: Cloudflare keeps the application's primary domain unless it is given, and refuses one that is not
+            // among the destinations (prod's was its workers.dev host).
+            domain: `${host}/_t3flare`,
+            destinations: [{ type: "public", uri: `${host}/_t3flare` }],
+            sessionDuration: "24h",
+            appLauncherVisible: false,
+            // Its cookie is scoped to `/_t3flare`, so it never meets the Owner-client endpoint's (below; ADR-0035, plan D13).
+            // Not on a stage without the endpoint (`bump`): its admin application stays as it was.
+            ...(ownerEndpoint ? { pathCookieAttribute: true } : {}),
+            policies: [
+              { name: "owner", decision: "allow", include: [{ email: ownerEmail }] },
+              {
+                name: "stage service token",
+                decision: "non_identity",
+                include: [{ serviceToken: serviceToken.serviceTokenId }],
+              },
+            ],
+          } as never);
+          return { serviceToken, admin };
+        });
     // The Owner-client endpoint's own Access application (ADR-0036, plan D13; layout (B), src/settings/endpointLayout.ts),
     // on every stage but `bump` (`ownerEndpoint`): `<host>/_t3flare/mcp` with managed OAuth, so the owner's MCP clients sign
     // in to it. The more specific path wins over the application above (M0, P8). That its tokens are refused at the panel
@@ -211,35 +221,36 @@ export default Alchemy.Stack(
     // m5a-stage-run.md items 1-4). Same policies as the admin application. Access does not bound the grant's lifetimes,
     // so they are set here (M0 P11; `expires_in` is m5a-stage-run.md item 1). The redirect allowlist is any loopback port
     // plus Cursor's custom scheme, pending owner step 2; no https redirect.
-    const settingsAccess = ownerEndpoint
-      ? yield* Cloudflare.Access.Application("SettingsAccess", {
-          name: `${name} settings`,
-          type: "self_hosted",
-          domain: `${host}${SETTINGS_MCP_PATH}`,
-          destinations: [{ type: "public", uri: `${host}${SETTINGS_MCP_PATH}` }],
-          sessionDuration: "24h",
-          appLauncherVisible: false,
-          pathCookieAttribute: true,
-          oauthConfiguration: {
-            enabled: true,
-            grant: { ...SETTINGS_OAUTH_GRANT },
-            dynamicClientRegistration: {
+    const settingsAccess =
+      ownerEndpoint && access !== undefined
+        ? yield* Cloudflare.Access.Application("SettingsAccess", {
+            name: `${name} settings`,
+            type: "self_hosted",
+            domain: `${host}${SETTINGS_MCP_PATH}`,
+            destinations: [{ type: "public", uri: `${host}${SETTINGS_MCP_PATH}` }],
+            sessionDuration: "24h",
+            appLauncherVisible: false,
+            pathCookieAttribute: true,
+            oauthConfiguration: {
               enabled: true,
-              allowAnyOnLocalhost: true,
-              allowAnyOnLoopback: true,
-              allowedUris: [...SETTINGS_OAUTH_REDIRECT_URIS],
+              grant: { ...SETTINGS_OAUTH_GRANT },
+              dynamicClientRegistration: {
+                enabled: true,
+                allowAnyOnLocalhost: true,
+                allowAnyOnLoopback: true,
+                allowedUris: [...SETTINGS_OAUTH_REDIRECT_URIS],
+              },
             },
-          },
-          policies: [
-            { name: "owner", decision: "allow", include: [{ email: ownerEmail }] },
-            {
-              name: "stage service token",
-              decision: "non_identity",
-              include: [{ serviceToken: serviceToken.serviceTokenId }],
-            },
-          ],
-        } as never)
-      : undefined;
+            policies: [
+              { name: "owner", decision: "allow", include: [{ email: ownerEmail }] },
+              {
+                name: "stage service token",
+                decision: "non_identity",
+                include: [{ serviceToken: access.serviceToken.serviceTokenId }],
+              },
+            ],
+          } as never)
+        : undefined;
 
     // Models are the owner's Model endpoints (ADR-0034), set on the Settings page; no Worker holds a model setting. The GitHub App (ADR-0013) comes from
     // ~/.config/t3flare/dev.env or CI's environment.
@@ -404,14 +415,15 @@ export default Alchemy.Stack(
           ? {}
           : { CLIPROXY_KEY: cliproxyKey.text, STOPHLARE_TOKEN: Config.Redacted("STOPHLARE_TOKEN") }),
         T3FLARE_ACCESS_TEAM_DOMAIN: teamDomain,
-        T3FLARE_ACCESS_AUD: admin.aud,
+        ...(access === undefined
+          ? { T3FLARE_ACCESS: "bearer" }
+          : { T3FLARE_ACCESS_AUD: access.admin.aud, T3FLARE_ACCESS_SERVICE_CLIENT_ID: access.serviceToken.clientId }),
         // Unset without the endpoint: the Worker then answers `/_t3flare/mcp` 404 `not_configured`.
         ...(settingsAccess === undefined ? {} : { T3FLARE_ACCESS_SETTINGS_AUD: settingsAccess.aud }),
         // The t3 host as deployed (ADR-0026): what the panel's `Origin` must name, the OAuth redirect's host, and the
         // `/mcp` a CLI is given (never taken from a request).
         T3FLARE_HOST: host,
         T3FLARE_OWNER_EMAIL: ownerEmail,
-        T3FLARE_ACCESS_SERVICE_CLIENT_ID: serviceToken.clientId,
         MCP_GATEWAY: Cloudflare.WorkerEntrypoint(mcpWorker as never, "McpGatewayFetch"),
         // G11 (ADR-0031): Browser Run, t3's server browser and HTML renders. No recording, no Live View (src/preview).
         BROWSER: Cloudflare.Browser(),
@@ -528,31 +540,37 @@ export default Alchemy.Stack(
 
     // The stage's service-token credentials and URL (its custom domain when it has one), for the stage scripts; never
     // printed.
-    const credentials = Output.map(
-      Output.all(serviceToken.clientId, serviceToken.clientSecret, environment.url),
-      ([clientId, clientSecret]) => {
-        const url = `https://${host}`;
-        const file = credentialsFile(stage);
-        if (clientSecret !== undefined) {
-          fs.mkdirSync(path.dirname(file), { recursive: true });
-          fs.writeFileSync(
-            file,
-            JSON.stringify({
-              url,
-              ...(ownerEndpoint ? { settingsMcpUrl: settingsMcpUrl(host) } : {}),
-              clientId,
-              clientSecret: Redacted.value(clientSecret as Redacted.Redacted<string>),
-            }),
-            { mode: 0o600 },
+    const writeCredentials = (clientId: string, clientSecret: string) => {
+      const url = `https://${host}`;
+      const file = credentialsFile(stage);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          url,
+          ...(ownerEndpoint ? { settingsMcpUrl: settingsMcpUrl(host) } : {}),
+          clientId,
+          clientSecret,
+        }),
+        { mode: 0o600 },
+      );
+      return path.relative(here, file);
+    };
+    // A stage with no Access (stophlare) has no service token: its scripts send the admin token alone.
+    const credentials =
+      access === undefined
+        ? Output.map(environment.url, () => writeCredentials("", ""))
+        : Output.map(
+            Output.all(access.serviceToken.clientId, access.serviceToken.clientSecret, environment.url),
+            ([clientId, clientSecret]) =>
+              clientSecret === undefined
+                ? path.relative(here, credentialsFile(stage))
+                : writeCredentials(clientId, Redacted.value(clientSecret as Redacted.Redacted<string>)),
           );
-        }
-        return path.relative(here, file);
-      },
-    );
     return {
       url: environment.url,
       host,
-      accessAud: admin.aud,
+      accessAud: access?.admin.aud,
       ...(settingsAccess === undefined
         ? {}
         : { settingsAccessAud: settingsAccess.aud, settingsMcpUrl: settingsMcpUrl(host) }),
