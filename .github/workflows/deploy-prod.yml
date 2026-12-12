@@ -70,8 +70,7 @@ concurrency:
 
 jobs:
   deploy:
-    # stophlare: a Deployment repository with STOPHLARE_DEPLOY deploys its own stage (deploy-stophlare.yml), never prod.
-    if: vars.STOPHLARE_DEPLOY != '1'
+    if: github.event.repository.fork == false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment:

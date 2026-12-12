@@ -189,6 +189,16 @@ describe("the Owner-client endpoint's branch (worker.ts)", () => {
     }
   });
 
+  it("only explicit bearer mode admits the admin token to Settings as a service caller", async () => {
+    const w = world({ T3FLARE_ACCESS: "bearer" });
+    const path = "/_t3flare/settings";
+    expect(await w.call(path)).toEqual({ status: 404, seen: [] });
+    expect(await w.call(path, { authorization: `Bearer ${ADMIN}` })).toEqual({
+      status: 200,
+      seen: [{ method: "harness", caller: { kind: "service-token" } }],
+    });
+  });
+
   it("local mode: the admin token alone on loopback, as the service-token caller; not off loopback, not without it", async () => {
     const w = world({ T3FLARE_LOCAL_MODE: "true" });
     expect(await w.call("/_t3flare/mcp", { authorization: `Bearer ${ADMIN}` }, "localhost:8791")).toEqual({

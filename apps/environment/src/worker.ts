@@ -132,7 +132,8 @@ export default {
     const moved = movedSettingsPagePath(url.pathname);
     if (isSettingsPagePath(url.pathname) || moved !== undefined) {
       const config = guardConfig(env);
-      const verdict = bearerOnly(env, url)
+      const bearer = env.T3FLARE_ACCESS === "bearer";
+      const verdict = bearer
         ? Access.verifyAdminToken(request, config)
         : await Access.verifyHarnessRequest(request, config, keysFor(config.teamDomain ?? ""));
       if (!verdict.admitted) {
@@ -145,7 +146,7 @@ export default {
           headers: { location: `${moved}${url.search}`, "cache-control": "no-store" },
         });
       const caller: AccessCaller =
-        !bearerOnly(env, url) && verdict.caller.kind === "owner"
+        !bearer && verdict.caller.kind === "owner"
           ? { kind: "owner", subject: verdict.caller.subject ?? "" }
           : { kind: "service-token" };
       return env.ENVIRONMENT.getByName(ENVIRONMENT_NAME).harness(request, caller);
