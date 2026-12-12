@@ -116,7 +116,9 @@ export class CliProxy extends DurableObject<CliProxyEnv> {
   }
 
   private async start() {
-    this.container.start({ instance: "standard-1", enableInternet: true });
+    const image = this.container.images["CliproxyContainer"];
+    if (!image) throw new Error("CliProxy has no CliproxyContainer image");
+    this.container.start({ image, instance: "standard-1", enableInternet: true });
     await this.container.setInactivityTimeout(IDLE_MS * 2);
     await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
     for (let tries = 0; tries < 40; tries++) {
